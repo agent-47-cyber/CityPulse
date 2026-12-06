@@ -238,30 +238,27 @@ export function analyzeStatus(
   };
 }
 
-async function collect(
+function buildLocalResponse(
   source: CitySource,
   state: SourceResponse["status"],
-  fn: () => Promise<CityEvent[]>,
-): Promise<SourceResponse> {
-  let response: SourceResponse;
+  fn: () => CityEvent[],
+): SourceResponse {
   try {
-    const events = await fn();
+    const events = fn();
     const isSimulated = events.some((event) => event.simulated);
-    response = createSourceResponse(
+    return createSourceResponse(
       source,
       isSimulated && state === "live" ? "simulated" : state,
       events,
     );
   } catch {
-    response = createSourceResponse(
+    return createSourceResponse(
       source,
       "unavailable",
       [],
       "Temporarily unavailable. CityPulse is continuing with the other feeds.",
     );
   }
-  await persistSourceResponse(response);
-  return response;
 }
 
 export async function getLiveStatus(
@@ -299,34 +296,38 @@ export async function getLiveStatus(
       weatherOk ? undefined : "Temporarily unavailable. CityPulse is continuing with the other feeds."),
     createSourceResponse("air_quality", aqOk ? "live" : "unavailable", allAqEvents,
       aqOk ? undefined : "Temporarily unavailable. CityPulse is continuing with the other feeds."),
-    await collect("transport", "simulated", async () =>
+    buildLocalResponse("transport", "simulated", () =>
       normalizeTransportRecords(getTransportRecords(), undefined, true),
     ),
-    await collect("local_report", "simulated", async () =>
+    buildLocalResponse("local_report", "simulated", () =>
       normalizeLocalReportRecords(getLocalReportRecords(), undefined, true),
     ),
   ];
-  // Persist weather + AQ responses
-  await Promise.allSettled([
-    persistSourceResponse(responses[0]),
-    persistSourceResponse(responses[1]),
-  ]);
+
   const at = new Date().toISOString();
   let history: CityEvent[] = [];
   let storedStatuses: SourceStatusRecord[] = [];
+
   if (hasServerSupabaseConfig()) {
-    const stored = await Promise.allSettled([
+    const [, , , , recentRes, statusRes] = await Promise.allSettled([
+      persistSourceResponse(responses[0]),
+      persistSourceResponse(responses[1]),
+      persistSourceResponse(responses[2]),
+      persistSourceResponse(responses[3]),
       queryRecentEvents(
         new Date(Date.parse(at) - 3 * 60 * 60_000).toISOString(),
         1000,
       ),
       getSourceStatuses(),
     ]);
-    if (stored[0].status === "fulfilled")
-      history = stored[0].value.filter(
+    if (recentRes.status === "fulfilled") {
+      history = recentRes.value.filter(
         (event) => !event.id.startsWith("replay-"),
       );
-    if (stored[1].status === "fulfilled") storedStatuses = stored[1].value;
+    }
+    if (statusRes.status === "fulfilled") {
+      storedStatuses = statusRes.value;
+    }
   }
   const result = analyzeStatus("live", responses, history, at, areaName);
   result.sources = result.sources.map((source) => ({

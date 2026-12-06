@@ -53,6 +53,17 @@ export interface SourceStatusInput {
   error?: string | null;
 }
 
+const SUPABASE_TIMEOUT_MS = 3_000;
+
+const fetchWithTimeout: typeof fetch = (input, init) => {
+  const timeoutSignal = AbortSignal.timeout(SUPABASE_TIMEOUT_MS);
+  const signal = init?.signal
+    ? AbortSignal.any([init.signal, timeoutSignal])
+    : timeoutSignal;
+
+  return fetch(input, { ...init, signal });
+};
+
 export function createServerSupabaseClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -61,7 +72,24 @@ export function createServerSupabaseClient() {
     throw new Error("Missing server Supabase environment variables.");
   }
 
-  return createClient(url, serviceRoleKey);
+  return createClient(url, serviceRoleKey, {
+    global: { fetch: fetchWithTimeout },
+    auth: { persistSession: false },
+  });
+}
+
+export async function pingSupabase(): Promise<{ rowsChecked: number }> {
+  const supabase = createServerSupabaseClient();
+  const { data, error } = await supabase
+    .from("source_status")
+    .select("source")
+    .limit(1);
+
+  if (error) {
+    throw new Error(`Supabase keepalive failed: ${error.message}`);
+  }
+
+  return { rowsChecked: data?.length ?? 0 };
 }
 
 export function hasServerSupabaseConfig(): boolean {
